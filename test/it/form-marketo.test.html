@@ -55,6 +55,18 @@
     </form>
   </div>
 
+  <!-- Two invalid fields that share a source selector (no id, same first class). -->
+  <div class="block" data-block-status="loaded">
+    <form id="mkto-twins-form" class="mktoForm" novalidate action="javascript:false;" method="POST">
+      <input type="text" name="first" value="" class="mktoInvalid">
+      <input type="text" name="last" value="" class="mktoInvalid">
+      <input type="submit" value="Submit">
+    </form>
+    <script>
+      document.querySelector('#mkto-twins-form').addEventListener('submit', (e) => e.preventDefault());
+    </script>
+  </div>
+
   <!-- A plain, valid form without Marketo classes. -->
   <div class="block" data-block-status="loaded">
     <form id="plain-form" action="javascript:false;" method="POST">
@@ -123,6 +135,19 @@
           await wait(1000);
           assert.equal(submits('mkto-late-form').length, 0, 'no formsubmit while Marketo reports invalid fields');
           assert(errors().length > 0, 'error checkpoint for the field Marketo marked');
+        });
+
+        it('reports each invalid field once, even when their selectors are equal', async () => {
+          const form = document.querySelector('#mkto-twins-form');
+          const twinErrors = () => errors().filter((call) => call.source.startsWith('form#mkto-twins-form'));
+          form.querySelector('input[type="submit"]').click();
+          await wait(1000);
+          assert.equal(twinErrors().length, 2, 'one error per invalid field');
+          assert.equal(new Set(twinErrors().map((call) => call.source)).size, 1, 'the fields share a selector');
+          form.querySelector('input[type="submit"]').click();
+          await wait(1000);
+          assert.equal(twinErrors().length, 2, 'not reported again on retry');
+          assert.equal(submits('mkto-twins-form').length, 0);
         });
 
         it('still counts a valid form without Marketo classes', async () => {

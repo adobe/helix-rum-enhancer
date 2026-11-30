@@ -32,8 +32,9 @@ export default function addFormTracking({
 
   function trackForm(form) {
     let submitted = false;
-    // Each field error is reported once per form, however often a failed submit is retried.
-    const reportedErrors = new Set();
+    // Each field's error is reported once, however often a failed submit is retried.
+    // Keyed by element: source selectors aren't unique (two inputs without an id share one).
+    const reportedErrors = new WeakMap();
     const checkSubmit = () => {
       // Check for form validation errors before counting the submission
       const invalidFields = form.querySelectorAll(':invalid, .mktoInvalid');
@@ -47,13 +48,13 @@ export default function addFormTracking({
               .find((key) => field.validity[key]) || 'custom'
             : 'custom';
 
-          const source = sourceSelector(field);
-          const key = `${source} ${errorType}`;
-          if (!reportedErrors.has(key)) {
-            reportedErrors.add(key);
+          const reported = reportedErrors.get(field) || new Set();
+          if (!reported.has(errorType)) {
+            reported.add(errorType);
+            reportedErrors.set(field, reported);
             sampleRUM('error', {
               target: errorType,
-              source,
+              source: sourceSelector(field),
             });
           }
         }
