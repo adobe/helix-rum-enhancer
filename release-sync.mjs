@@ -152,31 +152,86 @@ export async function checkKey({ owner, site, key }, deps = {}) {
 }
 
 /* eslint-disable no-await-in-loop -- polling is sequential by design */
-// Wait until no other Code Sync job for the branch is unfinished. The push itself starts
-// one (that is the job that can seed a new branch with another branch's files), so with
-// `push`, wait up to pushSyncGraceMs for it to appear: the full sync must write last.
-async function settle(d, {
-  owner, site, key, branch, since, exclude, push, deadline,
-}) {
-  const appearBy = d.now() + (push ? d.pushSyncGraceMs : 0);
+function jobUrl({ owner, site, branch }, name) {
+  return `${ADMIN}/job/${owner}/${site}/${branch}/code/${name}`;
+}
+
+// This branch's Code Sync jobs created since `since`. The list covers the whole site.
+async function branchJobs(d, ctx) {
+  const list = await admin(d, ctx.key, 'GET', `${ADMIN}/job/${ctx.owner}/${ctx.site}/${ctx.branch}/code`);
+  if (list.status !== 200 || !Array.isArray(list.body?.jobs)) {
+    fail(`cannot list Code Sync jobs for ${ctx.branch}: ${list.status} ${list.error}`.trim());
+  }
+  return list.body.jobs.filter((job) => job.branch === ctx.branch
+    && Date.parse(job.time) >= ctx.since);
+}
+
+// The commit a job synced; cached once known (a just-created job may not have one yet).
+async function syncedCommit(d, ctx, name) {
+  if (!ctx.shas.has(name)) {
+    const details = await admin(d, ctx.key, 'GET', `${jobUrl(ctx, name)}/details`);
+    const sha = details.body?.data?.sha;
+    if (details.status === 200 && typeof sha === 'string') {
+      ctx.shas.set(name, sha);
+    }
+  }
+  return ctx.shas.get(name);
+}
+
+// Wait until none of the branch's jobs (other than `exclude`) is unfinished. With
+// `graceUntil`, also wait until then for the push's own sync job, the one that synced
+// ctx.commit: that is the job that can seed a new branch with another branch's files.
+// A recent job that synced another commit (an earlier release or manual sync) doesn't
+// count. Returns the jobs seen.
+async function settle(d, ctx, { exclude = new Set(), graceUntil = 0 } = {}) {
   for (;;) {
-    const list = await admin(d, key, 'GET', `${ADMIN}/job/${owner}/${site}/${branch}/code`);
-    if (list.status !== 200 || !Array.isArray(list.body?.jobs)) {
-      fail(`cannot list Code Sync jobs for ${branch}: ${list.status} ${list.error}`.trim());
-    }
-    const jobs = list.body.jobs.filter((job) => job.branch === branch && job.name !== exclude
-      && Date.parse(job.time) >= since);
+    const jobs = (await branchJobs(d, ctx)).filter((job) => !exclude.has(job.name));
     const running = jobs.filter((job) => job.state !== 'stopped');
-    if (!running.length && (jobs.length || d.now() >= appearBy)) {
-      return;
+    const pushed = graceUntil === 0 || (await Promise.all(jobs
+      .map((job) => syncedCommit(d, ctx, job.name)))).includes(ctx.commit);
+    if (!running.length && (pushed || d.now() >= graceUntil)) {
+      return jobs;
     }
-    if (d.now() >= deadline) {
-      fail(`Code Sync job ${running[0]?.name ?? '(push)'} for ${branch} did not finish in time`);
+    if (d.now() >= ctx.deadline) {
+      fail(`Code Sync job ${running[0]?.name ?? '(push)'} for ${ctx.branch} did not finish in time`);
     }
     await d.sleep(d.pollMs);
   }
 }
 
+async function startSync(d, ctx) {
+  for (;;) {
+    const resp = await admin(d, ctx.key, 'POST', `${ADMIN}/code/${ctx.owner}/${ctx.site}/${ctx.branch}/*`);
+    if (resp.status === 202 && typeof resp.body?.links?.self === 'string') {
+      const job = resp.body.links.self;
+      const name = job.split('/').pop();
+      if (job !== jobUrl(ctx, name)) {
+        fail(`unexpected Code Sync job for ${ctx.branch}: ${job}`);
+      }
+      return { job, name };
+    }
+    if (!RETRY_STATUS.has(resp.status) || d.now() >= ctx.deadline) {
+      fail(`Code Sync of ${ctx.branch} did not start: ${resp.status} ${resp.error}`.trim());
+    }
+    await d.sleep(d.pollMs);
+  }
+}
+
+async function waitStopped(d, ctx, job) {
+  for (;;) {
+    const resp = await admin(d, ctx.key, 'GET', job);
+    if (resp.status === 200 && resp.body?.state === 'stopped') {
+      return;
+    }
+    if (d.now() >= ctx.deadline) {
+      fail(`Code Sync job ${job} did not finish within ${d.syncTimeoutMs / 1000}s (${resp.body?.state ?? resp.status})`);
+    }
+    await d.sleep(d.pollMs);
+  }
+}
+
+// A full sync of the branch that writes last: after the push's own sync job, and again
+// if any other job for the branch (such as a late push sync) shows up after it started.
 export async function syncBranch({
   owner, site, key, branch, commit, since,
 }, deps = {}) {
@@ -185,38 +240,35 @@ export async function syncBranch({
   if (!BRANCH.test(branch)) {
     fail(`invalid branch name: ${branch}`);
   }
-  const deadline = d.now() + d.syncTimeoutMs;
   const ctx = {
-    owner, site, key, branch, deadline, since: since ?? d.now() - 2 * 60 * 1000,
+    owner,
+    site,
+    key,
+    branch,
+    commit,
+    since: since ?? d.now() - 2 * 60 * 1000,
+    deadline: d.now() + d.syncTimeoutMs,
+    shas: new Map(),
   };
-  await settle(d, { ...ctx, push: true });
+  const seen = new Set((await settle(d, ctx, { graceUntil: d.now() + d.pushSyncGraceMs }))
+    .map((job) => job.name));
   let started;
   for (;;) {
-    const resp = await admin(d, key, 'POST', `${ADMIN}/code/${owner}/${site}/${branch}/*`);
-    if (resp.status === 202 && typeof resp.body?.links?.self === 'string') {
-      started = resp.body;
+    started = await startSync(d, ctx);
+    seen.add(started.name);
+    await waitStopped(d, ctx, started.job);
+    const later = (await settle(d, ctx, { exclude: new Set([started.name]) }))
+      .filter((job) => !seen.has(job.name));
+    if (!later.length) {
       break;
     }
-    if (!RETRY_STATUS.has(resp.status) || d.now() >= deadline) {
-      fail(`Code Sync of ${branch} did not start: ${resp.status} ${resp.error}`.trim());
+    later.forEach((job) => seen.add(job.name));
+    if (d.now() >= ctx.deadline) {
+      fail(`Code Sync of ${branch}: jobs ${later.map((job) => job.name).join(', ')} ran after ${started.name} until the deadline`);
     }
-    await d.sleep(d.pollMs);
+    d.log(`Code Sync job ${later.map((job) => job.name).join(', ')} for ${branch} ran after ${started.name}; syncing again`);
   }
-  const job = started.links.self;
-  if (!job.startsWith(`${ADMIN}/job/${owner}/${site}/${branch}/code/`)) {
-    fail(`unexpected Code Sync job for ${branch}: ${job}`);
-  }
-  for (;;) {
-    const resp = await admin(d, key, 'GET', job);
-    if (resp.status === 200 && resp.body?.state === 'stopped') {
-      break;
-    }
-    if (d.now() >= deadline) {
-      fail(`Code Sync job ${job} did not finish within ${d.syncTimeoutMs / 1000}s (${resp.body?.state ?? resp.status})`);
-    }
-    await d.sleep(d.pollMs);
-  }
-  await settle(d, { ...ctx, exclude: started.job?.name });
+  const { job } = started;
   const details = await admin(d, key, 'GET', `${job}/details`);
   const { data = {}, progress = {}, error } = details.body ?? {};
   const problems = [];
@@ -238,7 +290,7 @@ export async function syncBranch({
   if (problems.length) {
     fail(`Code Sync of ${branch} (${job}): ${problems.join('; ')}`);
   }
-  d.log(`Synced ${branch} at ${commit.slice(0, 7)}: ${progress.processed ?? '?'} resources (${started.job?.name ?? job})`);
+  d.log(`Synced ${branch} at ${commit.slice(0, 7)}: ${progress.processed ?? '?'} resources (${started.name})`);
   return { job, progress };
 }
 
