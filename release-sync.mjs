@@ -89,8 +89,10 @@ function withDefaults(deps) {
     now: () => Date.now(),
     pollMs: 2000,
     syncTimeoutMs: 5 * 60 * 1000,
-    // How long to wait for the sync job of tagger.sh's push to show up.
+    // How long to wait for the sync job of tagger.sh's push to show up before the first
+    // full sync, and in total (from the start of the release) before giving up on it.
     pushSyncGraceMs: 30 * 1000,
+    pushWaitMs: 3 * 60 * 1000,
     verifyAttempts: 12,
     verifyDelayMs: 5000,
     requestTimeoutMs: 30 * 1000,
@@ -178,25 +180,28 @@ async function syncedCommit(d, ctx, name) {
   return ctx.shas.get(name);
 }
 
-// Wait until none of the branch's jobs (other than `exclude`) is unfinished. With
-// `graceUntil`, also wait until then for the push's own sync job, the one that synced
-// ctx.commit: that is the job that can seed a new branch with another branch's files.
-// A recent job that synced another commit (an earlier release or manual sync) doesn't
-// count. Returns the jobs seen.
-async function settle(d, ctx, { exclude = new Set(), graceUntil = 0 } = {}) {
+// Wait until none of the branch's other jobs (not this script's own syncs) is unfinished.
+// Returns them.
+async function settle(d, ctx) {
   for (;;) {
-    const jobs = (await branchJobs(d, ctx)).filter((job) => !exclude.has(job.name));
+    const jobs = (await branchJobs(d, ctx)).filter((job) => !ctx.own.has(job.name));
     const running = jobs.filter((job) => job.state !== 'stopped');
-    const pushed = graceUntil === 0 || (await Promise.all(jobs
-      .map((job) => syncedCommit(d, ctx, job.name)))).includes(ctx.commit);
-    if (!running.length && (pushed || d.now() >= graceUntil)) {
+    if (!running.length) {
       return jobs;
     }
     if (d.now() >= ctx.deadline) {
-      fail(`Code Sync job ${running[0]?.name ?? '(push)'} for ${ctx.branch} did not finish in time`);
+      fail(`Code Sync job ${running[0].name} for ${ctx.branch} did not finish in time`);
     }
     await d.sleep(d.pollMs);
   }
+}
+
+// The push's own sync job is another job that synced the pushed commit. That is the job
+// that can seed a new branch with another branch's files. A recent job of another commit
+// (an earlier release or a manual sync) doesn't count.
+async function pushSeen(d, ctx, jobs) {
+  const shas = await Promise.all(jobs.map((job) => syncedCommit(d, ctx, job.name)));
+  return shas.includes(ctx.commit);
 }
 
 async function startSync(d, ctx) {
@@ -230,10 +235,13 @@ async function waitStopped(d, ctx, job) {
   }
 }
 
-// A full sync of the branch that writes last: after the push's own sync job, and again
-// if any other job for the branch (such as a late push sync) shows up after it started.
+// A full sync of the branch that writes last. The push's own sync job can run at any
+// time, so this isn't done until that job was seen and has stopped: before the first
+// full sync (up to pushSyncGraceMs), or after it, until `pushBy`. A job that shows up
+// after a full sync started gets another full sync. If the push's job never shows up by
+// `pushBy`, this warns; a later one could still overwrite the sync.
 export async function syncBranch({
-  owner, site, key, branch, commit, since,
+  owner, site, key, branch, commit, since, pushBy,
 }, deps = {}) {
   const d = withDefaults(deps);
   requireKey(key);
@@ -249,16 +257,32 @@ export async function syncBranch({
     since: since ?? d.now() - 2 * 60 * 1000,
     deadline: d.now() + d.syncTimeoutMs,
     shas: new Map(),
+    own: new Set(),
   };
-  const seen = new Set((await settle(d, ctx, { graceUntil: d.now() + d.pushSyncGraceMs }))
-    .map((job) => job.name));
+  const waitUntil = pushBy ?? d.now() + d.pushWaitMs;
+  const graceUntil = Math.min(d.now() + d.pushSyncGraceMs, waitUntil);
+  let jobs = await settle(d, ctx);
+  while (!(await pushSeen(d, ctx, jobs)) && d.now() < graceUntil) {
+    await d.sleep(d.pollMs);
+    jobs = await settle(d, ctx);
+  }
+  const seen = new Set(jobs.map((job) => job.name));
   let started;
+  let pushed;
   for (;;) {
     started = await startSync(d, ctx);
-    seen.add(started.name);
+    ctx.own.add(started.name);
     await waitStopped(d, ctx, started.job);
-    const later = (await settle(d, ctx, { exclude: new Set([started.name]) }))
-      .filter((job) => !seen.has(job.name));
+    let later;
+    for (;;) {
+      jobs = await settle(d, ctx);
+      later = jobs.filter((job) => !seen.has(job.name));
+      pushed = await pushSeen(d, ctx, jobs);
+      if (later.length || pushed || d.now() >= waitUntil) {
+        break;
+      }
+      await d.sleep(d.pollMs);
+    }
     if (!later.length) {
       break;
     }
@@ -267,6 +291,9 @@ export async function syncBranch({
       fail(`Code Sync of ${branch}: jobs ${later.map((job) => job.name).join(', ')} ran after ${started.name} until the deadline`);
     }
     d.log(`Code Sync job ${later.map((job) => job.name).join(', ')} for ${branch} ran after ${started.name}; syncing again`);
+  }
+  if (!pushed) {
+    d.log(`WARNING: no Code Sync job of the push (${commit.slice(0, 7)}) showed up for ${branch}. If AEM syncs the push later, it can overwrite this sync; check that aem.live serves the release (the collector's npm run verify-package-coverage).`);
   }
   const { job } = started;
   const details = await admin(d, key, 'GET', `${job}/details`);
@@ -385,7 +412,13 @@ export async function syncRelease({ version, cwd = process.cwd(), key }, deps = 
     fail(`${moved.join(', ')} not at the release commit ${commit} of ${exact}`);
   }
   const base = {
-    owner, site, key, commit, manifestBytes, since: d.now() - 2 * 60 * 1000,
+    owner,
+    site,
+    key,
+    commit,
+    manifestBytes,
+    since: d.now() - 2 * 60 * 1000,
+    pushBy: d.now() + d.pushWaitMs,
   };
 
   await syncBranch({ ...base, branch: exact }, d);
@@ -416,8 +449,9 @@ export async function syncBranches({ branches, cwd = process.cwd(), key }, deps 
   }
   const heads = await headsAt(d, branches);
   const since = d.now() - 2 * 60 * 1000;
+  const pushBy = d.now() + d.pushWaitMs;
   await Promise.all(branches.map((branch) => syncBranch({
-    owner, site, key, branch, commit: heads.get(branch), since,
+    owner, site, key, branch, commit: heads.get(branch), since, pushBy,
   }, d)));
 }
 
