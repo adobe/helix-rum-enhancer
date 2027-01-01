@@ -168,6 +168,23 @@
           assert.deepEqual(sources(), ["form input[type='email']", "form input[type='text']"]);
         });
 
+        it('still observes keyboard focus after a mouse press that is released outside the form', async () => {
+          const field = document.querySelector('form input[type="text"]');
+          assert.strictEqual(document.activeElement, field);
+          const { left, top } = field.getBoundingClientRect();
+          await sendMouse({ type: 'move', position: [Math.ceil(left) + 5, Math.ceil(top) + 5] });
+          await sendMouse({ type: 'down' });
+          await sendMouse({ type: 'move', position: [20, 20] });
+          await sendMouse({ type: 'up' });
+          await window.wait(100);
+          window.called = [];
+
+          field.blur();
+          field.focus();
+          await window.wait(100);
+          assert.deepEqual(sources(), ["form input[type='text']"]);
+        });
+
         it('sends one click checkpoint on click of a button', async () => {
           await click('form button');
           assert.deepEqual(sources(), ["form button[type='submit']"]);
