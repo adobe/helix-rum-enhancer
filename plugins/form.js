@@ -95,7 +95,27 @@ export default function addFormTracking({
         }
       }
     });
+    // Focus counts as a click, so that reaching a field by keyboard or script is seen as
+    // interaction. When the mouse moves the focus, the click event is already counted.
+    let clicked;
+    form.addEventListener('mousedown', (e) => {
+      // other buttons focus the field, but don't send a click event
+      clicked = e.button === 0 && e.target;
+    });
+    form.addEventListener('click', (e) => {
+      // a label focuses its field right after the click, before or after clicking it
+      const { control } = e.target.closest('label') || {};
+      clicked = control || clicked;
+      setTimeout(() => {
+        clicked = null;
+      }, 0);
+    });
     form.addEventListener('focusin', (e) => {
+      const byClick = clicked && e.target.contains(clicked);
+      clicked = null;
+      if (byClick) {
+        return;
+      }
       if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(e.target.tagName)
         || e.target.getAttribute('contenteditable') === 'true') {
         sampleRUM('click', { source: sourceSelector(e.target) });
