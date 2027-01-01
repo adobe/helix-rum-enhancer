@@ -54,6 +54,8 @@
     <input type="text" name="name" value="John Doe">
     <input type="email" name="email" value="JohnDoe@example.com">
     <button type="submit">Submit</button>
+    <label for="labelled-field">Labelled</label>
+    <input type="text" id="labelled-field" name="labelled-field">
     <div id="focusable-element-inside-form" tabindex="0">
       Focusable element inside form
     </div>
@@ -63,7 +65,7 @@
   </form>
   <script type="module">
     import { runTests } from '@web/test-runner-mocha';
-    import { sendMouse, setViewport } from '@web/test-runner-commands';
+    import { sendKeys, sendMouse } from '@web/test-runner-commands';
     import { assert } from '@esm-bundle/chai';
 
     runTests(async () => {
@@ -128,48 +130,88 @@
             `source ${window.called[0].source} is not form #editable-element-inside-form`);
         });
 
-        it('would send two click checkpoint on click of a field', async () => {
-          const textInput = document.querySelector('form input[type="text"]');
-          const rect = textInput.getBoundingClientRect();
+        const click = async (selector, button = 'left') => {
+          const rect = document.querySelector(selector).getBoundingClientRect();
           await sendMouse({
             type: 'click',
+            button,
             position: [
-              Math.floor(rect.left + rect.width/2),
-              Math.floor(rect.top + rect.height/2)
-            ]
+              Math.floor(rect.left + rect.width / 2),
+              Math.floor(rect.top + rect.height / 2),
+            ],
           });
-
           await window.wait(100);
+        };
+        const sources = () => window.called.map(({ source }) => source);
 
-          assert(window.called.length === 2, `click is called ${window.called.length} (Expected 2) times on a field`);
-          assert(window.called[0].source === `form input[type='text']`,
-            `source ${window.called[0].source} is not form input[type='text']`);
-          assert(window.called[1].source === `form input[type='text']`,
-            `source ${window.called[1].source} is not form input[type='text']`);
+        it('sends one click checkpoint on click of a field', async () => {
+          await click('form input[type="text"]');
+          assert.strictEqual(document.activeElement.name, 'name');
+          assert.deepEqual(sources(), ["form input[type='text']"]);
         });
 
-        it('would send two click checkpoint on click of a button', async function test() {
-          if (navigator.userAgent.includes('WebKit') && !navigator.userAgent.includes('Chrome')) {
-            // webkit does not focus on buttons/radio-buttons/checkboxes upon click
-            this.skip();
-          }
-          const submitButton = document.querySelector('button');
-          const rect = submitButton.getBoundingClientRect();
-          await sendMouse({
-            type: 'click',
-            position: [
-              Math.floor(rect.left + rect.width/2),
-              Math.floor(rect.top + rect.height/2)
-            ]
-          });
+        it('sends one click checkpoint on click of a field that has focus already', async () => {
+          assert.strictEqual(document.activeElement.name, 'name');
+          await click('form input[type="text"]');
+          assert.deepEqual(sources(), ["form input[type='text']"]);
+        });
 
+        it('still observes keyboard focus after a click', async () => {
+          await sendKeys({ press: 'Tab' });
           await window.wait(100);
-          assert(window.called.length === 2, `click is called ${window.called.length} (Expected <=2) times on a button`);
-          assert(window.called[0].source === `form button[type='submit']`,
-            `source ${window.called[0].source} is not form button[type='submit']`);
-          assert(window.called[1].checkpoint === 'click', 'checkpoint is not focus');
-          assert(window.called[1].source === `form button[type='submit']`,
-            `source ${window.called[1].source} is not form button[type='submit']`);
+          assert.strictEqual(document.activeElement.name, 'email');
+          assert.deepEqual(sources(), ["form input[type='email']"]);
+
+          // back to the field that was clicked before
+          document.querySelector('form input[type="text"]').focus();
+          await window.wait(100);
+          assert.deepEqual(sources(), ["form input[type='email']", "form input[type='text']"]);
+        });
+
+        it('still observes keyboard focus after a mouse press that is released outside the form', async () => {
+          const field = document.querySelector('form input[type="text"]');
+          assert.strictEqual(document.activeElement, field);
+          const { left, top } = field.getBoundingClientRect();
+          await sendMouse({ type: 'move', position: [Math.ceil(left) + 5, Math.ceil(top) + 5] });
+          await sendMouse({ type: 'down' });
+          await sendMouse({ type: 'move', position: [20, 20] });
+          await sendMouse({ type: 'up' });
+          await window.wait(100);
+          window.called = [];
+
+          field.blur();
+          field.focus();
+          await window.wait(100);
+          assert.deepEqual(sources(), ["form input[type='text']"]);
+        });
+
+        it('sends one click checkpoint on click of a button', async () => {
+          await click('form button');
+          assert.deepEqual(sources(), ["form button[type='submit']"]);
+        });
+
+        it('sends no extra click checkpoint when a click on a label focuses its field', async () => {
+          await click('form label');
+          assert.strictEqual(document.activeElement.id, 'labelled-field');
+          // the browser dispatches two click events: on the label, and on the labelled field
+          // (both in one task, so the fake beacon may decode them in any order)
+          assert.sameMembers(sources(), ['form', "form input[type='text']#labelled-field"]);
+
+          // focus without a click still counts afterwards
+          document.activeElement.blur();
+          document.querySelector('#labelled-field').focus();
+          await window.wait(100);
+          assert.strictEqual(window.called.length, 3);
+        });
+
+        it('sends one click checkpoint on click of a contenteditable element', async () => {
+          await click('#editable-element-inside-form');
+          assert.deepEqual(sources(), ['form #editable-element-inside-form']);
+        });
+
+        it('still observes focus by a right click, which sends no click event', async () => {
+          await click('form input[type="email"]', 'right');
+          assert.deepEqual(sources(), ["form input[type='email']"]);
         });
       });
     });
