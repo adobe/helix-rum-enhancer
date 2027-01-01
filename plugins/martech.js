@@ -47,9 +47,19 @@ function addUTMParametersTracking(usp, { sampleRUM }) {
     .forEach(([source, target]) => sampleRUM('utm', { source, target }));
 }
 
+function addGoogleAISearchTracking(usp, { sampleRUM }) {
+  // Google tags organic clicks from its AI search features, e.g. googsrc=ai-uk.
+  // Accept only that fixed label, anything else may leak PII
+  const target = usp.get('googsrc');
+  if (/^ai-[a-z]{2}$/.test(target)) {
+    sampleRUM('utm', { source: 'googsrc', target });
+  }
+}
+
 export default function addMartechTraking({ sampleRUM }) {
   const usp = new URLSearchParams(window.location.search);
   addAdsParametersTracking(usp, { sampleRUM });
   addEmailParameterTracking(usp, { sampleRUM });
   addUTMParametersTracking(usp, { sampleRUM });
+  addGoogleAISearchTracking(usp, { sampleRUM });
 }
