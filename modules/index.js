@@ -250,9 +250,9 @@ function addNavigationTracking() {
   const processed = new Set(); // avoid processing duplicate types
   new PerformanceObserver((list) => list
     .getEntries()
-    .filter(({ type }) => !processed.has(type))
-    .map((e) => [e, processed.add(e.type)])
-    .map(([e]) => navigate(
+    // mark the type right here, as one batch can contain the same navigation twice
+    .filter(({ type }) => !processed.has(type) && processed.add(type))
+    .map((e) => navigate(
       window.hlx.referrer || document.referrer,
       e.type,
       e,
