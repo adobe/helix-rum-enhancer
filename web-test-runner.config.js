@@ -44,19 +44,21 @@ export default {
   ],
   middleware: [
     async function emulateRUM(context, next) {
+      // the runner picks the next free port if 8000 is in use, so take it from the request
+      const pluginBase = `"${context.origin}/plugins"`;
       if (context.url.startsWith('/src/index.map.js')) {
         await next();
         context.body = context.body
           .replace(/navigator\.sendBeacon/g, 'fakeSendBeacon')
           // rewriting dynamic plugins base url
-          .replace(/document\.currentScript\.src/g, '"http://localhost:8000/plugins"');
+          .replace(/document\.currentScript\.src/g, pluginBase);
         return true;
       } else if (context.url.startsWith('/src/index.js')
           || context.url.startsWith('/modules/index.js')) {
         await next();
         context.body = context.body
           // rewriting dynamic plugins base url
-          .replace(/document\.currentScript\.src/g, '"http://localhost:8000/plugins"');
+          .replace(/document\.currentScript\.src/g, pluginBase);
         return true;
       } else if (context.url.startsWith('/modules/index-broken.js')) {
         const [_, search] = context.url.split('?');
@@ -64,7 +66,7 @@ export default {
         await next();
         context.body = context.body
           // rewriting dynamic plugins base url
-          .replace(/document\.currentScript\.src/g, '"http://localhost:8000/plugins"')
+          .replace(/document\.currentScript\.src/g, pluginBase)
           .replace(/\/\/ test: broken-plugin/g, 'foo: "foo.js",');
         return true;
       } else if (context.url.startsWith('/.rum')) {
