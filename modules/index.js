@@ -60,9 +60,11 @@ const PLUGINS = {
   // Interactive elements
   form: {
     url: `${pluginBase}/form.js`,
-    when: () => document.querySelector('form'),
-    isBlockDependent: true,
-    moParams: bodyChildMO,
+    // looks only at the added nodes, if there are any: this runs on every change of the page
+    when: ({ added = [document.body] }) => added
+      .some((n) => n.matches && (n.matches('form') || n.querySelector('form'))),
+    // watches the whole page until the first form is added, so it isn't block dependent
+    moParams: { target: document.body, options: { childList: true, subtree: true } },
   },
   redirect: {
     url: `${pluginBase}/redirect.js`,
@@ -167,8 +169,9 @@ function loadPlugins(filter = () => true, params = PLUGIN_PARAMS) {
 
 function createPluginMO(key, params, usp) {
   const plugin = PLUGINS[key];
-  const obs = createMO(() => {
-    if (plugin.when({ urlParameters: usp })) {
+  const obs = createMO((mutations) => {
+    const added = mutations.flatMap((m) => [...m.addedNodes]);
+    if (plugin.when({ urlParameters: usp, added })) {
       plugin.isBeingObserved = false;
       obs.disconnect();
       loadPlugin(key, params);
