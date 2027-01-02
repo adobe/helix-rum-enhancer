@@ -25,7 +25,12 @@
   </script>
   <script defer type="text/javascript" src="/.rum/@adobe/helix-rum-js@^2/dist/rum-standalone.js"></script>
   <!-- Load the web-vitals library so that we can test the narrow error case of the library being included twice -->
-  <script type="text/javascript" src="http://localhost:8000/.rum/web-vitals/dist/web-vitals.iife.js"></script>
+  <script>
+    // the CWV plugin looks for the absolute URL in the src attribute, and the port can vary
+    const script = document.createElement('script');
+    script.src = `${window.origin}/.rum/web-vitals/dist/web-vitals.iife.js`;
+    document.head.appendChild(script);
+  </script>
 </head>
 
 <body>
