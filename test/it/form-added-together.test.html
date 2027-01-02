@@ -1,0 +1,106 @@
+<html>
+
+<head>
+  <title>Test Runner</title>
+  <script>
+    // we load from localhost, and have the ability to
+    // change the scripts that are being served. Check the
+    // web-test-runner.config.js file for details
+    window.RUM_BASE = window.origin;
+    // we log what's being sent to the "server"
+    window.called = [];
+    // and navigator.sendBeacon has been replaced with
+    // a call to fakeSendBeacon
+    window.fakeSendBeacon = async function (url, payload) {
+      // if payload is a string, we assume it's a JSON string, else it's a blob
+      window.called.push(JSON.parse(typeof payload === 'string' ? payload : await payload.text()));
+    };
+  </script>
+  <script defer type="text/javascript" src="/.rum/@adobe/helix-rum-js@^2/dist/rum-standalone.js"></script>
+</head>
+
+<body>
+  <!-- makes the enhancer load the form plugin -->
+  <form id="static"><input type="text" name="name"></form>
+  <div id="elsewhere"></div>
+  <script type="module">
+    import { runTests } from '@web/test-runner-mocha';
+    import { expect } from '@esm-bundle/chai';
+
+    const wait = (ms) => new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+
+    const addForms = (ids) => {
+      const container = document.createElement('div');
+      container.innerHTML = ids.map((id) => `<section><form id="${id}"><input type="text" name="name"></form></section>`).join('');
+      document.body.prepend(container);
+      return container;
+    };
+
+    // Firefox submits the form, and leaves the page, for a synthetic submit event too
+    document.addEventListener('submit', (e) => e.preventDefault());
+
+    const interact = (id) => {
+      const form = document.getElementById(id);
+      const input = form.querySelector('input');
+      input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    };
+
+    const checkpoints = (id) => window.called
+      .filter(({ source }) => source && source.includes(`form#${id}`))
+      .map(({ checkpoint }) => checkpoint)
+      .sort();
+
+    const ONCE = ['click', 'fill', 'formsubmit', 'viewblock'];
+
+    runTests(async () => {
+      describe('Forms added together', () => {
+        before(async () => {
+          // the static form's viewblock shows that the form plugin is running
+          while (!checkpoints('static').includes('viewblock')) {
+            // eslint-disable-next-line no-await-in-loop
+            await wait(50);
+          }
+        });
+
+        it('tracks every form in an added element', async () => {
+          const ids = ['first', 'second', 'third'];
+          addForms(ids);
+          await wait(500);
+          ids.forEach(interact);
+          await wait(500);
+          ids.forEach((id) => expect(checkpoints(id), id).to.deep.equal(ONCE));
+        });
+
+        it('tracks a form once when it is moved or added again', async () => {
+          const ids = ['moved', 'again'];
+          const container = addForms(ids);
+          await wait(500);
+          document.getElementById('elsewhere').append(document.getElementById('moved'));
+          container.remove();
+          await wait(100);
+          document.body.prepend(container);
+          await wait(500);
+          ids.forEach(interact);
+          await wait(500);
+          ids.forEach((id) => expect(checkpoints(id), id).to.deep.equal(ONCE));
+        });
+
+        it('tracks a form once when its block is loaded after it was added', async () => {
+          const block = addForms(['block']);
+          await wait(500);
+          block.dataset.blockStatus = 'loaded';
+          await wait(500);
+          interact('block');
+          await wait(500);
+          expect(checkpoints('block')).to.deep.equal(ONCE);
+        });
+      });
+    });
+  </script>
+</body>
+
+</html>

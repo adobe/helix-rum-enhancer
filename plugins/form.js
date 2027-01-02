@@ -24,6 +24,10 @@ export const getSubmitType = (el) => {
 
 let rootMo = null;
 
+// A form can be found more than once: it is moved, added again, or its block is loaded
+// after the form was added. Its listeners stay with it, so it must get them only once.
+const trackedForms = new WeakSet();
+
 export default function addFormTracking({
   createMO,
   sampleRUM, sourceSelector, targetSelector, context, getIntersectionObserver,
@@ -31,6 +35,11 @@ export default function addFormTracking({
   // Track existing forms
 
   function trackForm(form) {
+    if (trackedForms.has(form)) {
+      return;
+    }
+    trackedForms.add(form);
+
     let submitted = false;
     // Each field's error is reported once, however often a failed submit is retried.
     // Keyed by element: source selectors aren't unique (two inputs without an id share one).
@@ -137,12 +146,15 @@ export default function addFormTracking({
   if (!rootMo) {
     rootMo = createMO((mutationList) => {
       mutationList.forEach((mutation) => {
-        if (mutation.addedNodes) {
-          [...mutation.addedNodes]
-            // text nodes do not have querySelector method
-            .filter((node) => node.tagName === 'FORM' || (node.querySelector && node.querySelector('form')))
-            .forEach((e) => trackForm(e.querySelector('form') || e));
-        }
+        mutation.addedNodes.forEach((node) => {
+          if (node.tagName === 'FORM') {
+            trackForm(node);
+          }
+          // text nodes do not have a querySelectorAll method
+          if (node.querySelectorAll) {
+            node.querySelectorAll('form').forEach((form) => trackForm(form));
+          }
+        });
       });
     });
 
