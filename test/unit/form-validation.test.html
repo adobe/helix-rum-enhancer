@@ -407,7 +407,10 @@
         });
 
         it('should handle dynamic error type detection', async function test() {
-          const form = document.querySelector('#required-form');
+          // a fresh copy: a form is tracked once and reports each field's error once
+          const used = document.querySelector('#required-form');
+          const form = used.cloneNode(true);
+          used.replaceWith(form);
           
           // Initialize form tracking
           addFormTracking({
