@@ -55,7 +55,17 @@
           });
 
           await sendMouse({ type: 'click', position: [10, 10] });
-          assert(window.called.some((call) => call.checkpoint === 'click'), 'click checkpoint missing');
+
+          // fakeSendBeacon reads the beacon's Blob asynchronously, so the click can still be
+          // on its way to window.called when sendMouse resolves.
+          const hasClick = () => window.called.some((call) => call.checkpoint === 'click');
+          for (let i = 0; i < 50 && !hasClick(); i += 1) {
+            await new Promise((resolve) => {
+              setTimeout(resolve, 100);
+            });
+          }
+
+          assert(hasClick(), 'click checkpoint missing');
           assert(!window.called.some((call) => call.checkpoint === 'cwv'), 'unexpected cwv checkpoint');
         });
       });

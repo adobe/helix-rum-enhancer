@@ -29,7 +29,7 @@
     import { runTests } from '@web/test-runner-mocha';
     import { sendKeys } from '@web/test-runner-commands';
     import { expect } from '@esm-bundle/chai';
-    import { pollForError } from './a11y.test.utils.js';
+    import { pollForA11y, pollForError } from './a11y.test.utils.js';
 
     runTests(async () => {
       describe('Focus Trap Detection', () => {
@@ -59,8 +59,10 @@
         };
 
         it('should detect a repeating sequence of 3 elements', async () => {
-          await new Promise(resolve => setTimeout(resolve, 100));
-          
+          // The a11y plugin loads asynchronously and only counts Tabs pressed after that. Its
+          // audience report comes from a timer it starts once its listeners are attached.
+          await pollForA11y();
+
           el0.focus();
           
           // Tab multiple times to create a focus history with a repeating sequence.
