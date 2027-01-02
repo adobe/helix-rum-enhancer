@@ -38,6 +38,9 @@
       return container;
     };
 
+    // Firefox submits the form, and leaves the page, for a synthetic submit event too
+    document.addEventListener('submit', (e) => e.preventDefault());
+
     const interact = (id) => {
       const form = document.getElementById(id);
       const input = form.querySelector('input');
@@ -56,8 +59,11 @@
     runTests(async () => {
       describe('Forms added together', () => {
         before(async () => {
-          // wait for the enhancer and its form plugin
-          await wait(2000);
+          // the static form's viewblock shows that the form plugin is running
+          while (!checkpoints('static').includes('viewblock')) {
+            // eslint-disable-next-line no-await-in-loop
+            await wait(50);
+          }
         });
 
         it('tracks every form in an added element', async () => {
