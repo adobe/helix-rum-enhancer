@@ -1,0 +1,54 @@
+<html lang="en_IE">
+
+<head>
+  <title>Test Runner</title>
+</head>
+
+<body>
+  <script type="module">
+    import { runTests } from '@web/test-runner-mocha';
+    import { expect } from '@esm-bundle/chai';
+
+    runTests(async () => {
+      describe('Duplicate navigation entries', () => {
+
+        it('tracks a navigation once if the browser reports it twice in one batch', async () => {
+          const called = [];
+          window.hlx = {
+            rum: {
+              sampleRUM: (...args) => {
+                called.push(args[0]);
+              }
+            }
+          };
+
+          // Chromium does this if the observer starts while the load event is finishing
+          const entry = { type: 'navigate', redirectCount: 1, redirectStart: 0, redirectEnd: 2 };
+          window.PerformanceObserver = class {
+            constructor(cb) { this.cb = cb; }
+            observe() { this.cb({ getEntries: () => [entry, entry] }); }
+          };
+
+          const script = document.createElement('script');
+          script.src = new URL('/modules/index.js', window.location).href;
+          script.type = 'module';
+          document.head.appendChild(script);
+
+          // the redirect plugin loads asynchronously and runs once per tracked navigation
+          const count = (checkpoint) => called.filter((c) => c === checkpoint).length;
+          for (let i = 0; i < 50 && !count('redirect'); i += 1) {
+            await new Promise((resolve) => {
+              setTimeout(resolve, 100);
+            });
+          }
+
+          expect(count('enter')).to.equal(1, `one enter expected, got: ${called.join(', ')}`);
+          expect(count('redirect')).to.equal(1, `one redirect expected, got: ${called.join(', ')}`);
+        });
+
+      });
+    });
+  </script>
+</body>
+
+</html>
